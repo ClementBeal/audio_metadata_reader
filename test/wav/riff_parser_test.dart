@@ -67,4 +67,34 @@ void main() {
     expect(result.bitrate, equals(1411200));
     expect(result.duration?.inSeconds, closeTo(1, 0.1));
   });
+
+  test("ID3 chunk wins when it appears before the LIST/INFO chunk", () {
+    final track = File('./test/wav/track_id3_before_info.wav');
+    expect(track.existsSync(), isTrue);
+
+    final result = readMetadata(track, getImage: false);
+
+    // This fixture uses the chunk layout produced by many real-world
+    // tagging tools (e.g. `fmt > data > id3 > LIST`), where the ID3 chunk
+    // comes *before* the LIST/INFO chunk. Both blocks carry different
+    // values, so a failing assertion tells us which source won.
+    //
+    // Some writers store legacy/non-UTF-8 text in LIST/INFO, so when both
+    // blocks define the same field the ID3 value is the trustworthy one.
+    // The parser must keep the ID3 values even though the INFO chunk is
+    // walked after the ID3 chunk.
+    expect(result.title, equals("ID3 first title"));
+    expect(result.artist, equals("ID3 first artist"));
+    expect(result.album, equals("ID3 first album"));
+
+    // The ID3 tag of this fixture has no comment frame, so the LIST/INFO
+    // value must still be used for fields the ID3 tag does not define.
+    // `comment` is only exposed on RiffMetadata, hence the cast.
+    final RiffMetadata riffMetadata =
+        readAllMetadata(track, getImage: false) as RiffMetadata;
+    expect(riffMetadata.comment, equals("WAV INFO comment"));
+
+    expect(result.sampleRate, equals(44100));
+    expect(result.bitrate, equals(1411200));
+  });
 }

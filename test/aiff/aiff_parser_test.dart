@@ -96,4 +96,31 @@ void main() {
     expect(aiffMetadata.publisher, equals('ID3 Chunk Publisher'));
     expect(aiffMetadata.copyright, equals('ID3 Chunk Copyright'));
   });
+
+  test('ID3 chunk wins when it appears before the AIFF text chunks', () {
+    final track = File('test/aiff/track_id3_before_name.aiff');
+    expect(track.existsSync(), isTrue);
+
+    final result = readMetadata(track, getImage: false);
+
+    // This fixture stores the ID3 chunk *before* the NAME/AUTH/ANNO text
+    // chunks. Both blocks carry different values, so a failing assertion
+    // tells us which source won.
+    //
+    // The parser must keep the ID3 values even though the AIFF text chunks
+    // are walked after the ID3 chunk.
+    expect(result.title, equals('ID3 first title'));
+    expect(result.artist, equals('ID3 first artist'));
+    expect(result.album, equals('ID3 first album'));
+
+    // The ID3 tag of this fixture has no comment frame, so the ANNO value
+    // must still be used for fields the ID3 tag does not define.
+    // `comment` is only exposed on RiffMetadata, hence the cast.
+    final RiffMetadata aiffMetadata =
+        readAllMetadata(track, getImage: false) as RiffMetadata;
+    expect(aiffMetadata.comment, equals('AIFF ANNO comment'));
+
+    expect(result.sampleRate, equals(44100));
+    expect(result.bitrate, equals(1411200));
+  });
 }

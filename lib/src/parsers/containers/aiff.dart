@@ -34,6 +34,13 @@ class AiffParser extends TagParser<RiffMetadata> {
   /// It is initialized at parse time and then reused by chunk-level helpers.
   late final Buffer buffer;
 
+  /// ID3 values collected from an optional `ID3 ` chunk, if any.
+  ///
+  /// The values are kept aside while walking the chunks and merged at the
+  /// end of [parse], so that they take precedence over the AIFF text chunk
+  /// values whatever the order of the chunks inside the file.
+  Mp3Metadata? _id3Metadata;
+
   /// Create an AIFF parser.
   ///
   /// Set [fetchImage] to `true` to keep embedded pictures found in an `ID3 `
@@ -65,6 +72,18 @@ class AiffParser extends TagParser<RiffMetadata> {
     }
 
     _parseChunks();
+
+    // AIFF text chunks (`NAME`, `AUTH`, ...) and an `ID3 ` chunk may both
+    // carry the same fields, in any order. The ID3 header declares its text
+    // encoding while the AIFF text chunks do not. That is why the ID3 values
+    // are merged only now, after the whole chunk walk: they win over the
+    // text chunk values whatever the order of the chunks in the file.
+    // Merging while walking the chunks (as this parser used to do) let a
+    // trailing text chunk overwrite the ID3 values.
+    final Mp3Metadata? id3Metadata = _id3Metadata;
+    if (id3Metadata != null) {
+      _mergeId3Metadata(id3Metadata);
+    }
 
     return metadata;
   }
@@ -164,6 +183,11 @@ class AiffParser extends TagParser<RiffMetadata> {
   ///
   /// We validate the announced ID3 payload size before parsing so malformed
   /// chunks cannot make the ID3 parser read outside this chunk.
+  ///
+  /// The parsed values are only stored in [_id3Metadata] here; they are
+  /// merged into the metadata model at the end of [parse] (see
+  /// [_mergeId3Metadata]) so that they take precedence over the AIFF text
+  /// chunk values whatever the order of the chunks inside the file.
   void _parseId3Chunk(int chunkDataOffset, int chunkSize) {
     if (chunkSize < 10) {
       return;
@@ -191,13 +215,16 @@ class AiffParser extends TagParser<RiffMetadata> {
 
     reader.setPositionSync(chunkDataOffset);
     final id3Metadata = ID3v2Parser(fetchImage: fetchImage).parse(reader);
-    _mergeId3Metadata(id3Metadata);
+    _id3Metadata = id3Metadata;
   }
 
   /// Merge the most useful ID3 fields into the AIFF metadata model.
   ///
-  /// AIFF text chunks (`NAME`, `AUTH`, ...) and ID3 may coexist.
-  /// When ID3 provides a value, we prefer it because it is usually richer.
+  /// AIFF text chunks (`NAME`, `AUTH`, ...) and an `ID3 ` chunk may coexist.
+  /// When both define the same field, we keep the ID3 value: the ID3 header
+  /// declares its text encoding while the AIFF text chunks do not. The merge
+  /// runs at the end of [parse] so this preference holds whatever the order
+  /// of the chunks inside the file.
   void _mergeId3Metadata(Mp3Metadata id3) {
     if (_hasText(id3.songName)) {
       metadata.title = id3.songName;

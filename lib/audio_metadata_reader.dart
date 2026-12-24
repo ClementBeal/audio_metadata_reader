@@ -1,7 +1,8 @@
 /// Public API for reading and writing metadata in common audio containers.
 ///
 /// This library exports:
-/// - high-level helpers (`readMetadata`, `readAllMetadata`, `updateMetadata`,
+/// - high-level helpers (`readMetadata`, `readAllMetadata`,
+///   `audioMetadataFromTags`, `updateMetadata`,
 ///   `replaceMetadata`)
 /// - format-specific parsers and writers
 /// - shared metadata models and error types
@@ -14,7 +15,8 @@ export 'src/metadata/base.dart' show PictureType;
 export 'src/constants/constant.dart' show supportedFileExtensions;
 export 'src/utils/metadata_parser_exception.dart'
     show MetadataParserException, NoMetadataParserException;
-export 'src/parser.dart' show readMetadata, readAllMetadata;
+export 'src/parser.dart'
+    show readMetadata, readAllMetadata, audioMetadataFromTags;
 export 'src/writer.dart' show updateMetadata, replaceMetadata, writeMetadata;
 
 export 'src/parsers/containers/mp3.dart' show MP3Parser;
@@ -37,6 +39,7 @@ export 'src/writers/ape_writer.dart' show ApeWriter;
 export 'src/metadata/base.dart'
     show
         Chapter,
+        ParserTag,
         Mp3Metadata,
         Mp4Metadata,
         RiffMetadata,

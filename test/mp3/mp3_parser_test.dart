@@ -169,6 +169,34 @@ void main() {
           closeTo(8000, 100));
     });
 
+    test("without counting an APEv2 tag at the end of the file", () {
+      final audio = File('./test/mp3/no_metadata.mp3');
+      final track = createTemporaryFile(
+          'trailing-ape.mp3',
+          (BytesBuilder()
+                ..add(_id3v2Header(size: 0))
+                ..add(audio.readAsBytesSync())
+                ..add(_apeTag(value: 'x' * 50000)))
+              .toBytes());
+
+      expect(durationOf(track), closeTo(durationOf(audio), 1));
+    });
+
+    test("for an MP3 whose only tag is an APEv2 one", () {
+      final audio = File('./test/mp3/no_metadata.mp3');
+      final track = createTemporaryFile(
+          'ape-only.mp3',
+          (BytesBuilder()
+                ..add(audio.readAsBytesSync())
+                ..add(_apeTag(value: 'gain')))
+              .toBytes());
+
+      final result = readMetadata(track);
+      expect(durationOf(track), closeTo(durationOf(audio), 1));
+      expect(result.bitrate, 64000);
+      expect(result.sampleRate, 44100);
+    });
+
     test("and from the TLEN frame when no audio frame can be read", () {
       final tagged =
           File('./test/mp3/generated_wrong_length_tag.mp3').readAsBytesSync();
@@ -178,6 +206,27 @@ void main() {
       expect(durationOf(track), 90000);
     });
   });
+}
+
+/// An APEv2 tag of one `Comment` item, without the optional tag header.
+Uint8List _apeTag({required String value}) {
+  Uint8List uint32LE(int number) =>
+      Uint8List(4)..buffer.asByteData().setUint32(0, number, Endian.little);
+  final items = (BytesBuilder()
+        ..add(uint32LE(value.length))
+        ..add(uint32LE(0))
+        ..add('Comment'.codeUnits)
+        ..add([0])
+        ..add(value.codeUnits))
+      .toBytes();
+  return (BytesBuilder()
+        ..add(items)
+        ..add('APETAGEX'.codeUnits)
+        ..add(uint32LE(2000))
+        ..add(uint32LE(items.length + 32))
+        ..add(uint32LE(1))
+        ..add(Uint8List(12)))
+      .toBytes();
 }
 
 Uint8List _id3v2Header({required int size}) {

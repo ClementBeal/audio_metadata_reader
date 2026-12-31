@@ -253,19 +253,35 @@ class MP3Parser extends TagParser<Mp3Metadata> {
     Mp3Metadata metadata,
     int audioStartOffset,
   ) {
-    final frame = _findFirstMp3Frame(reader, audioStartOffset);
+    final audio = readAudioProperties(reader, audioStartOffset);
 
-    if (frame == null) {
+    if (audio == null) {
       return;
     }
 
-    metadata.samplerate = frame.sampleRate;
-    metadata.bitrate = frame.bitrate;
+    metadata.samplerate = audio.sampleRate;
+    metadata.bitrate = audio.bitrate;
 
     // The `TLEN` tag (a length written by some encoder or tagger) is often
     // rounded, or left from another version of the file: it is kept only when
     // the audio gives no duration.
-    metadata.duration = _readDuration(reader, frame) ?? metadata.duration;
+    metadata.duration = audio.duration ?? metadata.duration;
+  }
+
+  /// Read the bitrate, sample rate and duration of the MPEG audio stream that
+  /// starts at [startOffset] or after it, or null without any MPEG frame.
+  static ({int? bitrate, int? sampleRate, Duration? duration})?
+      readAudioProperties(RandomAccessFile reader, int startOffset) {
+    final frame = _findFirstMp3Frame(reader, startOffset);
+    if (frame == null) {
+      return null;
+    }
+
+    return (
+      bitrate: frame.bitrate,
+      sampleRate: frame.sampleRate,
+      duration: _readDuration(reader, frame),
+    );
   }
 
   /// The duration of the audio that starts with the frame [first]. It comes
@@ -310,8 +326,10 @@ class MP3Parser extends TagParser<Mp3Metadata> {
   static Duration _durationOf(int count, int perSecond) => Duration(
       microseconds: count * Duration.microsecondsPerSecond ~/ perSecond);
 
-  /// Where the audio stops: before the ID3v1 tag of the file's end.
+  /// Where the audio stops: before the ID3v1 and APEv2 tags of the file's end.
+  /// An APEv2 tag can hold a cover, worth several seconds of audio.
   static int _audioEndOffset(RandomAccessFile reader) =>
+      ApeParser.tagStartOffset(reader) ??
       reader.lengthSync() - (hasID3v1Tag(reader) ? 128 : 0);
 
   /// Whether the bitrate changes along the file. Nothing in a frame says so:

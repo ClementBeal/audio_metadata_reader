@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:audio_metadata_reader/src/metadata/base.dart';
+import 'package:audio_metadata_reader/src/parsers/containers/mp3.dart';
 import 'package:audio_metadata_reader/src/parsers/tags/tag_parser.dart';
 import 'package:audio_metadata_reader/src/utils/bit_manipulator.dart';
 import 'package:audio_metadata_reader/src/utils/buffer.dart';
@@ -79,12 +80,27 @@ class ApeParser extends TagParser<ApeMetadata> {
         );
 
         if (metadata != null) {
+          _addMpegAudioProperties(reader, metadata);
           return metadata;
         }
       }
     }
 
     throw StateError('Malformed APEv2 tag: cannot parse items');
+  }
+
+  /// MP3Gain and others add an APEv2 tag to an MP3 without ID3v2. The tag says
+  /// nothing about the audio, whose properties come from the MPEG frames.
+  static void _addMpegAudioProperties(
+    RandomAccessFile reader,
+    ApeMetadata metadata,
+  ) {
+    if (!MP3Parser.hasMpegAudioFrame(reader)) return;
+
+    final audio = MP3Parser.readAudioProperties(reader, 0);
+    metadata.bitrate ??= audio?.bitrate;
+    metadata.sampleRate ??= audio?.sampleRate;
+    metadata.duration ??= audio?.duration;
   }
 
   /// Returns true when we can locate a valid APEv2 footer.
@@ -95,6 +111,21 @@ class ApeParser extends TagParser<ApeMetadata> {
   /// - EOF - 128 - 32 (when ID3v1 is present)
   static bool canUserParser(RandomAccessFile reader) {
     return _findFooterOffset(reader) != null;
+  }
+
+  /// Where the APEv2 tag at the end of the file starts, or null without a
+  /// valid one.
+  static int? tagStartOffset(RandomAccessFile reader) {
+    final footerOffset = _findFooterOffset(reader);
+    if (footerOffset == null) return null;
+
+    reader.setPositionSync(footerOffset);
+    final footer = _parseFooter(reader.readSync(32));
+    // The size counts the items and the footer. An optional 32-byte header,
+    // announced by the highest flag bit, comes before the items.
+    final headerSize = footer.flags & 0x80000000 != 0 ? 32 : 0;
+    final start = footerOffset + 32 - footer.size - headerSize;
+    return footer.size >= 32 && start >= 0 ? start : null;
   }
 
   static int? _findFooterOffset(RandomAccessFile reader) {
@@ -147,7 +178,7 @@ class ApeParser extends TagParser<ApeMetadata> {
     return marker.length == 3 && String.fromCharCodes(marker) == 'TAG';
   }
 
-  ApeTagFooter _parseFooter(Uint8List footerBytes) {
+  static ApeTagFooter _parseFooter(Uint8List footerBytes) {
     return (
       version: getUint32LE(footerBytes.sublist(8, 12)),
       size: getUint32LE(footerBytes.sublist(12, 16)),

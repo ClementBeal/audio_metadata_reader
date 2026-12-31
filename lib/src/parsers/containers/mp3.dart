@@ -253,39 +253,14 @@ class MP3Parser extends TagParser<Mp3Metadata> {
     Mp3Metadata metadata,
     int audioStartOffset,
   ) {
-    final buffer = Buffer(randomAccessFile: reader);
-    buffer.setPositionSync(audioStartOffset);
-
-    final frame = _findFirstMp3Frame(buffer);
+    final frame = _findFirstMp3Frame(reader, audioStartOffset);
 
     if (frame == null) {
       return;
     }
 
-    final mp3FrameHeader = frame.header;
-    final mpegVersion = switch ((mp3FrameHeader[1] >> 3) & 0x3) {
-      0x00 => 3,
-      0x01 => -1,
-      0x02 => 2,
-      0x03 => 1,
-      _ => -1
-    };
-    final mpegLayer = switch ((mp3FrameHeader[1] >> 1) & 0x3) {
-      0 => -1,
-      1 => 3,
-      2 => 2,
-      3 => 1,
-      _ => -1,
-    };
-
-    final bitrateIndex = mp3FrameHeader[2] >> 4;
-    // The sampling-rate index occupies bits 3..4 of the third header byte.
-    // Parentheses are required here: without them Dart evaluates the shift
-    // before the bitwise AND and turns index 1 (48 kHz) into index 0 (44.1 kHz).
-    final samplerateIndex = (mp3FrameHeader[2] & 0x0C) >> 2;
-
-    metadata.samplerate = _getSampleRate(mpegVersion, samplerateIndex);
-    metadata.bitrate = _getBitrate(mpegVersion, mpegLayer, bitrateIndex);
+    metadata.samplerate = frame.sampleRate;
+    metadata.bitrate = frame.bitrate;
 
     // The `TLEN` tag (a length written by some encoder or tagger) is often
     // rounded, or left from another version of the file: it is kept only when
@@ -295,7 +270,8 @@ class MP3Parser extends TagParser<Mp3Metadata> {
 
     // Xing is a VBR header commonly located shortly after the first frame.
     // We scan a bounded window to keep parsing cheap on large files.
-    final possibleXingHeader = buffer.readAtMost(1500);
+    reader.setPositionSync(frame.offset);
+    final possibleXingHeader = reader.readSync(1500);
     final xingOffset = _findXingOffset(possibleXingHeader);
 
     if (xingOffset != null) {
@@ -304,7 +280,7 @@ class MP3Parser extends TagParser<Mp3Metadata> {
       if (xingFrameFlag == 1) {
         final numberOfFrames = getUint32(
             possibleXingHeader.sublist(xingOffset + 8, xingOffset + 12));
-        final samplesPerFrame = _getSamplePerFrame(mpegVersion, mpegLayer) ?? 0;
+        final samplesPerFrame = frame.samplesPerFrame ?? 0;
         final sampleRate = metadata.samplerate;
 
         if (sampleRate != null && sampleRate > 0 && samplesPerFrame > 0) {
@@ -329,26 +305,50 @@ class MP3Parser extends TagParser<Mp3Metadata> {
     metadata.duration ??= taggedDuration;
   }
 
-  /// Search and return the first valid MPEG audio frame header.
+  /// How far after a first possible frame header the search for a confirmed
+  /// one goes on, in bytes.
+  static const _confirmationWindow = 1 << 20;
+
+  /// Search and return the first MPEG audio frame from [startOffset].
   ///
   /// A frame starts with an 11-bit sync word. Some files contain runs of 0x00
   /// or 0xFF, so the candidate is validated against MPEG version/layer,
-  /// bitrate, sample rate, and emphasis flags before being accepted.
-  _Mp3Frame? _findFirstMp3Frame(Buffer buffer) {
+  /// bitrate, sample rate, and emphasis flags. Other bytes can still look like
+  /// a header by chance, with a wrong bitrate: a candidate is confirmed when
+  /// another frame of the same stream starts right where it ends. Without any
+  /// confirmed frame (a file of one frame, or cut short), the first candidate
+  /// is returned.
+  static _Mp3Frame? _findFirstMp3Frame(
+    RandomAccessFile reader,
+    int startOffset,
+  ) {
+    final fileLength = reader.lengthSync();
+    final buffer = Buffer(randomAccessFile: reader)
+      ..setPositionSync(startOffset);
     final frameHeader = buffer.readAtMost(4);
+    _Mp3Frame? firstCandidate;
 
     while (frameHeader.length == 4) {
-      if (frameHeader[0] == 0xFF) {
-        final word = (frameHeader[0] << 24) |
-            (frameHeader[1] << 16) |
-            (frameHeader[2] << 8) |
-            frameHeader[3];
+      final offset = buffer.fileCursor - 4;
+      if (firstCandidate != null &&
+          offset - firstCandidate.offset > _confirmationWindow) {
+        break;
+      }
 
-        if (_isValidFrameHeader(word)) {
-          return _Mp3Frame(
-            Uint8List.fromList(frameHeader),
-            buffer.fileCursor - 4,
-          );
+      final frame = _Mp3Frame.tryParse(frameHeader, 0, offset);
+      if (frame != null) {
+        firstCandidate ??= frame;
+        final length = frame.length;
+        if (length != null && offset + length + 4 <= fileLength) {
+          // The buffer reads the file from its current position: put it back.
+          final position = reader.positionSync();
+          reader.setPositionSync(offset + length);
+          final next =
+              _Mp3Frame.tryParse(reader.readSync(4), 0, offset + length);
+          reader.setPositionSync(position);
+          if (next != null && frame.isSameStream(next)) {
+            return frame;
+          }
         }
       }
 
@@ -363,7 +363,7 @@ class MP3Parser extends TagParser<Mp3Metadata> {
       frameHeader[3] = nextByte;
     }
 
-    return null;
+    return firstCandidate;
   }
 
   static bool _isValidFrameHeader(int word) {
@@ -392,7 +392,7 @@ class MP3Parser extends TagParser<Mp3Metadata> {
     return null;
   }
 
-  int? _getSampleRate(int mpegVersion, int sampleRateIndex) {
+  static int? _getSampleRate(int mpegVersion, int sampleRateIndex) {
     if (mpegVersion == 1) {
       return switch (sampleRateIndex) {
         0 => 44100,
@@ -423,7 +423,7 @@ class MP3Parser extends TagParser<Mp3Metadata> {
     return null;
   }
 
-  int? _getBitrate(int mpegVersion, int mpegLayer, int bitrateIndex) {
+  static int? _getBitrate(int mpegVersion, int mpegLayer, int bitrateIndex) {
     if (mpegVersion == 1 && mpegLayer == 1) {
       return switch (bitrateIndex) {
         0 => null,
@@ -487,7 +487,7 @@ class MP3Parser extends TagParser<Mp3Metadata> {
       };
     }
 
-    if (mpegVersion == 2 && mpegLayer == 1) {
+    if (mpegVersion >= 2 && mpegLayer == 1) {
       return switch (bitrateIndex) {
         0 => null,
         1 => 32000,
@@ -508,7 +508,7 @@ class MP3Parser extends TagParser<Mp3Metadata> {
       };
     }
 
-    if (mpegVersion == 2 && (mpegLayer == 2 || mpegLayer == 3)) {
+    if (mpegVersion >= 2 && (mpegLayer == 2 || mpegLayer == 3)) {
       return switch (bitrateIndex) {
         0 => null,
         1 => 8000,
@@ -532,7 +532,7 @@ class MP3Parser extends TagParser<Mp3Metadata> {
     return null;
   }
 
-  int? _getSamplePerFrame(int mpegAudioVersion, int mpegLayer) {
+  static int? _getSamplePerFrame(int mpegAudioVersion, int mpegLayer) {
     if (mpegAudioVersion == 1) {
       return switch (mpegLayer) {
         1 => 384,
@@ -540,9 +540,9 @@ class MP3Parser extends TagParser<Mp3Metadata> {
         3 => 1152,
         _ => null,
       };
-    } else if (mpegAudioVersion == 2) {
+    } else if (mpegAudioVersion >= 2) {
       return switch (mpegLayer) {
-        1 => 192,
+        1 => 384,
         2 => 1152,
         3 => 576,
         _ => null,
@@ -553,9 +553,70 @@ class MP3Parser extends TagParser<Mp3Metadata> {
   }
 }
 
+/// One MPEG audio frame, described by its 4-byte header.
 class _Mp3Frame {
-  final Uint8List header;
+  /// The header, as a big-endian number.
+  final int word;
+
+  /// Where the header starts in the file.
   final int offset;
 
-  _Mp3Frame(this.header, this.offset);
+  _Mp3Frame._(this.word, this.offset);
+
+  /// The frame whose header is at [index] of [bytes] and at [offset] in the
+  /// file, or null when these bytes cannot be a frame header.
+  static _Mp3Frame? tryParse(Uint8List bytes, int index, int offset) {
+    if (index + 4 > bytes.length || bytes[index] != 0xFF) return null;
+    final word = (bytes[index] << 24) |
+        (bytes[index + 1] << 16) |
+        (bytes[index + 2] << 8) |
+        bytes[index + 3];
+    return MP3Parser._isValidFrameHeader(word)
+        ? _Mp3Frame._(word, offset)
+        : null;
+  }
+
+  /// 1, 2, or 3 for the unofficial MPEG 2.5 (8 to 12 kHz), which uses the
+  /// bitrates and frame sizes of MPEG 2.
+  int get _mpegVersion => switch ((word >> 19) & 0x3) {
+        0x00 => 3,
+        0x02 => 2,
+        0x03 => 1,
+        _ => -1,
+      };
+
+  int get _mpegLayer => switch ((word >> 17) & 0x3) {
+        1 => 3,
+        2 => 2,
+        3 => 1,
+        _ => -1,
+      };
+
+  int? get bitrate =>
+      MP3Parser._getBitrate(_mpegVersion, _mpegLayer, (word >> 12) & 0xF);
+
+  int? get sampleRate =>
+      MP3Parser._getSampleRate(_mpegVersion, (word >> 10) & 0x3);
+
+  int? get samplesPerFrame =>
+      MP3Parser._getSamplePerFrame(_mpegVersion, _mpegLayer);
+
+  /// The size of the frame in bytes, header included. A frame is made of
+  /// slots (4 bytes in Layer I, 1 byte in the others) and the padding bit
+  /// (bit 9) adds one of them.
+  int? get length {
+    final bitrate = this.bitrate;
+    final sampleRate = this.sampleRate;
+    final samples = samplesPerFrame;
+    if (bitrate == null || sampleRate == null || samples == null) return null;
+    final slotSize = _mpegLayer == 1 ? 4 : 1;
+    final slots = samples * bitrate ~/ (8 * slotSize * sampleRate);
+    return (slots + ((word >> 9) & 0x1)) * slotSize;
+  }
+
+  /// Whether [other] can belong to the same audio: the sync word, the MPEG
+  /// version, the layer and the sample rate never change inside a stream; the
+  /// bitrate may.
+  bool isSameStream(_Mp3Frame other) =>
+      (word & 0xFFFE0C00) == (other.word & 0xFFFE0C00);
 }

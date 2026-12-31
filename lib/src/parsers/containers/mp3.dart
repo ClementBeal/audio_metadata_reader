@@ -265,44 +265,103 @@ class MP3Parser extends TagParser<Mp3Metadata> {
     // The `TLEN` tag (a length written by some encoder or tagger) is often
     // rounded, or left from another version of the file: it is kept only when
     // the audio gives no duration.
-    final taggedDuration = metadata.duration;
-    metadata.duration = null;
+    metadata.duration = _readDuration(reader, frame) ?? metadata.duration;
+  }
 
-    // Xing is a VBR header commonly located shortly after the first frame.
+  /// The duration of the audio that starts with the frame [first]. It comes
+  /// from the first of these that is available:
+  /// 1. the number of frames written in a `Xing` or `Info` header, which an
+  ///    encoder puts inside the first frame;
+  /// 2. for a constant bitrate, the size of the audio divided by the bitrate;
+  /// 3. for a variable bitrate, the sum of all the frames.
+  static Duration? _readDuration(RandomAccessFile reader, _Mp3Frame first) {
+    final sampleRate = first.sampleRate;
+    final samplesPerFrame = first.samplesPerFrame;
+    final bitrate = first.bitrate;
+    if (sampleRate == null || samplesPerFrame == null || bitrate == null) {
+      return null;
+    }
+
+    // The header commonly sits shortly after the start of the first frame.
     // We scan a bounded window to keep parsing cheap on large files.
-    reader.setPositionSync(frame.offset);
+    reader.setPositionSync(first.offset);
     final possibleXingHeader = reader.readSync(1500);
     final xingOffset = _findXingOffset(possibleXingHeader);
 
-    if (xingOffset != null) {
-      final xingFrameFlag = possibleXingHeader[xingOffset + 7] & 0x1;
-
-      if (xingFrameFlag == 1) {
-        final numberOfFrames = getUint32(
-            possibleXingHeader.sublist(xingOffset + 8, xingOffset + 12));
-        final samplesPerFrame = frame.samplesPerFrame ?? 0;
-        final sampleRate = metadata.samplerate;
-
-        if (sampleRate != null && sampleRate > 0 && samplesPerFrame > 0) {
-          final totalSamples = numberOfFrames * samplesPerFrame;
-          final durationInSeconds = totalSamples / sampleRate;
-          final durationInMicroseconds = (durationInSeconds * 1000000).toInt();
-
-          metadata.duration = Duration(microseconds: durationInMicroseconds);
-        }
+    if (xingOffset != null && possibleXingHeader[xingOffset + 7] & 0x1 == 1) {
+      final numberOfFrames = getUint32(
+          possibleXingHeader.sublist(xingOffset + 8, xingOffset + 12));
+      if (numberOfFrames > 0) {
+        return _durationOf(numberOfFrames * samplesPerFrame, sampleRate);
       }
-    } else if (metadata.bitrate != null && metadata.bitrate! > 0) {
-      final id3v1Size = hasID3v1Tag(reader) ? 128 : 0;
-      final fileSizeWithoutMetadata =
-          reader.lengthSync() - frame.offset - id3v1Size;
-      final durationInSeconds =
-          (8 * fileSizeWithoutMetadata) / metadata.bitrate!;
-      final durationInMicroseconds = (durationInSeconds * 1000000).toInt();
-
-      metadata.duration = Duration(microseconds: durationInMicroseconds);
     }
 
-    metadata.duration ??= taggedDuration;
+    final audioEnd = _audioEndOffset(reader);
+    if (_hasVariableBitrate(reader, first, audioEnd)) {
+      final numberOfFrames = _countFrames(reader, first, audioEnd);
+      return _durationOf(numberOfFrames * samplesPerFrame, sampleRate);
+    }
+
+    final audioBits = 8 * (audioEnd - first.offset);
+    return _durationOf(audioBits, bitrate);
+  }
+
+  /// The time [count] samples (or bits) last at [perSecond] of them a second.
+  static Duration _durationOf(int count, int perSecond) => Duration(
+      microseconds: count * Duration.microsecondsPerSecond ~/ perSecond);
+
+  /// Where the audio stops: before the ID3v1 tag of the file's end.
+  static int _audioEndOffset(RandomAccessFile reader) =>
+      reader.lengthSync() - (hasID3v1Tag(reader) ? 128 : 0);
+
+  /// Whether the bitrate changes along the file. Nothing in a frame says so:
+  /// the first frame is compared with one at each quarter of the audio.
+  static bool _hasVariableBitrate(
+    RandomAccessFile reader,
+    _Mp3Frame first,
+    int audioEnd,
+  ) {
+    final audioLength = audioEnd - first.offset;
+    for (int quarter = 1; quarter <= 3; quarter++) {
+      final offset = first.offset + audioLength * quarter ~/ 4;
+      reader.setPositionSync(offset);
+      // Room for a whole frame (at most 1729 bytes in the layers this parser
+      // expects) wherever the reading starts, and for the header after it.
+      final bytes = reader.readSync(4096);
+      for (int i = 0; i + 4 <= bytes.length; i++) {
+        final frame = _Mp3Frame.tryParse(bytes, i, offset + i);
+        final next = i + (frame?.length ?? 0);
+        if (frame == null || next == i || next + 4 > bytes.length) continue;
+        if (!first.isSameStream(frame)) continue;
+        final following = _Mp3Frame.tryParse(bytes, next, offset + next);
+        if (following == null || !first.isSameStream(following)) continue;
+        if (frame.bitrate != first.bitrate) return true;
+        break;
+      }
+    }
+    return false;
+  }
+
+  /// Count the frames from [first] to [audioEnd], jumping from header to
+  /// header. Stops at the first bytes that are not a frame of this stream.
+  static int _countFrames(
+    RandomAccessFile reader,
+    _Mp3Frame first,
+    int audioEnd,
+  ) {
+    final buffer = Buffer(randomAccessFile: reader)
+      ..setPositionSync(first.offset);
+    int count = 0;
+    while (buffer.fileCursor + 4 <= audioEnd) {
+      final offset = buffer.fileCursor;
+      final frame = _Mp3Frame.tryParse(buffer.read(4), 0, offset);
+      final length = frame?.length;
+      if (frame == null || length == null || !first.isSameStream(frame)) break;
+      count++;
+      if (offset + length > audioEnd) break;
+      buffer.skip(length - 4);
+    }
+    return count;
   }
 
   /// How far after a first possible frame header the search for a confirmed
@@ -379,12 +438,13 @@ class MP3Parser extends TagParser<Mp3Metadata> {
         (word & 0x000003) != 0x000002; // reserved emphasis
   }
 
-  int? _findXingOffset(Uint8List bytes) {
+  /// The offset of a `Xing` (variable bitrate) or `Info` (constant bitrate)
+  /// marker, both followed by the same fields.
+  static int? _findXingOffset(Uint8List bytes) {
     for (var i = 0; i < bytes.length - 11; i++) {
-      if (bytes[i] == 0x58 &&
-          bytes[i + 1] == 0x69 &&
-          bytes[i + 2] == 0x6E &&
-          bytes[i + 3] == 0x67) {
+      if (bytes[i] != 0x58 && bytes[i] != 0x49) continue;
+      final marker = String.fromCharCodes(bytes, i, i + 4);
+      if (marker == 'Xing' || marker == 'Info') {
         return i;
       }
     }

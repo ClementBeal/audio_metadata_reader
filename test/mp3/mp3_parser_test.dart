@@ -18,7 +18,7 @@ void main() {
     expect(result.sampleRate, equals(48000));
     expect(result.title, equals("Title"));
     expect(result.trackNumber, equals(1));
-    expect(result.duration!.inMilliseconds, closeTo(1130, 10));
+    expect(result.duration!.inMilliseconds, closeTo(1104, 10));
     expect(result.totalDisc, equals(1));
     expect(result.lyrics, equals("Lyrics"));
     expect(result.trackTotal, equals(10));
@@ -70,7 +70,7 @@ void main() {
     final result = readMetadata(track, getImage: false);
     expect(result.pictures.length, 0);
     expect(result.duration, isNotNull);
-    expect(result.duration!.inMilliseconds, closeTo(310, 5));
+    expect(result.duration!.inMilliseconds, closeTo(574, 5));
   });
 
   test("Parse an MP3 without ID3 metadata", () {
@@ -160,6 +160,13 @@ void main() {
 
       expect(durationOf(track), closeTo(durationOf(audio), 1));
       expect(readMetadata(track).bitrate, 64000);
+    });
+
+    test("for a variable bitrate without a Xing header", () {
+      // Generated with ffmpeg: one loud second, then seven quiet ones, with
+      // `-write_xing 0`. The first frame's bitrate would give 1.3 s.
+      expect(durationOf(File('./test/mp3/generated_vbr_without_xing.mp3')),
+          closeTo(8000, 100));
     });
 
     test("and from the TLEN frame when no audio frame can be read", () {

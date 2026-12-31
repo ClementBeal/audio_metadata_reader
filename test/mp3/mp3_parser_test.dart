@@ -145,6 +145,23 @@ void main() {
           closeTo(2000, 100));
     });
 
+    test("even when stray bytes before it look like a frame header", () {
+      // FFFF E000 reads as an MPEG-1 Layer I header at 448 kbit/s, but no
+      // second frame follows it: 448 kbit/s would give 0.08 s.
+      final audio = File('./test/mp3/no_metadata.mp3');
+      final track = createTemporaryFile(
+          'stray-header.mp3',
+          (BytesBuilder()
+                ..add(_id3v2Header(size: 0))
+                ..add([0xFF, 0xFF, 0xE0, 0x00])
+                ..add(Uint8List(60))
+                ..add(audio.readAsBytesSync()))
+              .toBytes());
+
+      expect(durationOf(track), closeTo(durationOf(audio), 1));
+      expect(readMetadata(track).bitrate, 64000);
+    });
+
     test("and from the TLEN frame when no audio frame can be read", () {
       final tagged =
           File('./test/mp3/generated_wrong_length_tag.mp3').readAsBytesSync();

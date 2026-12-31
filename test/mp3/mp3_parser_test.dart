@@ -134,6 +134,26 @@ void main() {
     expect(result.bitrate, equals(64000));
     expect(result.duration, isNotNull);
   });
+
+  group("Duration comes from the audio", () {
+    int durationOf(File track) =>
+        readMetadata(track, getImage: false).duration!.inMilliseconds;
+
+    test("even when an ID3 TLEN frame says otherwise", () {
+      // Generated with ffmpeg: two seconds of audio tagged TLEN=90000 (ms).
+      expect(durationOf(File('./test/mp3/generated_wrong_length_tag.mp3')),
+          closeTo(2000, 100));
+    });
+
+    test("and from the TLEN frame when no audio frame can be read", () {
+      final tagged =
+          File('./test/mp3/generated_wrong_length_tag.mp3').readAsBytesSync();
+      final track = createTemporaryFile(
+          'tag-only.mp3', Uint8List.sublistView(tagged, 0, 61));
+
+      expect(durationOf(track), 90000);
+    });
+  });
 }
 
 Uint8List _id3v2Header({required int size}) {

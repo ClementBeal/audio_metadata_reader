@@ -287,9 +287,11 @@ class MP3Parser extends TagParser<Mp3Metadata> {
     metadata.samplerate = _getSampleRate(mpegVersion, samplerateIndex);
     metadata.bitrate = _getBitrate(mpegVersion, mpegLayer, bitrateIndex);
 
-    if (metadata.duration != null && metadata.duration != Duration.zero) {
-      return;
-    }
+    // The `TLEN` tag (a length written by some encoder or tagger) is often
+    // rounded, or left from another version of the file: it is kept only when
+    // the audio gives no duration.
+    final taggedDuration = metadata.duration;
+    metadata.duration = null;
 
     // Xing is a VBR header commonly located shortly after the first frame.
     // We scan a bounded window to keep parsing cheap on large files.
@@ -323,6 +325,8 @@ class MP3Parser extends TagParser<Mp3Metadata> {
 
       metadata.duration = Duration(microseconds: durationInMicroseconds);
     }
+
+    metadata.duration ??= taggedDuration;
   }
 
   /// Search and return the first valid MPEG audio frame header.
